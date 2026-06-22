@@ -1,0 +1,1 @@
+# Claude Shell Snapshots
