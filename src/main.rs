@@ -1,3 +1,4 @@
+mod scraper;
 mod types;
 
 fn main() {

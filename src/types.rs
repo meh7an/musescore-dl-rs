@@ -8,6 +8,7 @@ pub struct User {
 #[derive(Debug, Deserialize)]
 pub struct Score {
     pub title: String,
+    #[allow(dead_code)]
     pub description: String,
     pub id: u64,
     pub user: User,
