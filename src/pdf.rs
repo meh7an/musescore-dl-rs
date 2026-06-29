@@ -58,12 +58,13 @@ pub fn assemble_pdf(pages: &[Vec<u8>], title: &str, output: &Path) -> Result<()>
 
     let mut doc = PdfDocument::new(title);
     let mut pdf_pages = Vec::with_capacity(pages.len());
+    let mut warnings = Vec::new();
 
     for png_bytes in pages {
-        let raw_image = RawImage::decode_from_bytes(png_bytes)
+        let raw_image = RawImage::decode_from_bytes(png_bytes, &mut warnings)
             .map_err(|e| anyhow!("failed to decode PNG page: {e}"))?;
 
-        let image_id = doc.add_image(raw_image);
+        let image_id = doc.add_image(&raw_image);
 
         let page_ops = vec![Op::UseXobject {
             id: image_id,
@@ -77,7 +78,6 @@ pub fn assemble_pdf(pages: &[Vec<u8>], title: &str, output: &Path) -> Result<()>
         ));
     }
 
-    let mut warnings = Vec::new();
     let pdf_bytes = doc
         .with_pages(pdf_pages)
         .save(&PdfSaveOptions::default(), &mut warnings);
