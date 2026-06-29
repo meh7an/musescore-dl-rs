@@ -92,7 +92,7 @@ fn extract_last_script_src(html: &str) -> Result<String> {
 
     document
         .select(&selector)
-        .last()
+        .next_back()
         .and_then(|el| el.value().attr("src"))
         .map(|src| src.to_owned())
         .ok_or_else(|| anyhow!("no <script src> tags found in embed page"))
