@@ -9,17 +9,49 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::{Cli, Commands};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Prints to stderr unless --quiet is active.
+macro_rules! log {
+    ($($arg:tt)*) => {
+        if !QUIET.load(Ordering::Relaxed) {
+            eprintln!($($arg)*);
+        }
+    };
+}
 
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run().await {
-        eprintln!("error: {e:#}");
-        std::process::exit(1);
+    match run().await {
+        Ok(()) => {}
+        // Esc or Ctrl-C on any prompt: exit cleanly with no output.
+        Err(e) if is_user_cancel(&e) => {}
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
     }
+}
+
+/// Returns true when the error is an inquire cancellation (Esc or Ctrl-C).
+/// Inquire errors must NOT be wrapped with .context() — they must be the
+/// outermost error so downcast_ref finds them here.
+fn is_user_cancel(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<inquire::InquireError>(),
+        Some(
+            inquire::InquireError::OperationInterrupted
+                | inquire::InquireError::OperationCanceled
+        )
+    )
 }
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+
+    QUIET.store(cli.quiet, Ordering::Relaxed);
 
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (compatible; musescore-dl)")
@@ -38,7 +70,7 @@ async fn run_get(
     name: Option<&str>,
     dir: &Path,
 ) -> Result<()> {
-    eprintln!("Fetching score info...");
+    log!("Fetching score info...");
 
     let html = client
         .get(url)
@@ -49,7 +81,9 @@ async fn run_get(
         .await
         .context("failed to read score page body")?;
 
-    let score = scraper::extract_single_score(&html)?;
+    let score = scraper::extract_single_score(&html)
+        .with_context(|| format!("could not parse score from '{url}'"))?;
+
     let auth = auth::get_auth_headers(score.user.id, score.id, client).await?;
 
     let filename = name
@@ -63,7 +97,7 @@ async fn run_get(
 }
 
 async fn run_search(client: &reqwest::Client, query: &str) -> Result<()> {
-    eprintln!("Searching for '{query}'...");
+    log!("Searching for '{query}'...");
 
     let html = client
         .get("https://musescore.com/sheetmusic")
@@ -83,15 +117,14 @@ async fn run_search(client: &reqwest::Client, query: &str) -> Result<()> {
         return Ok(());
     }
 
-    // Build display labels once; reuse for selection and lookup.
     let display_names: Vec<String> = choices
         .iter()
         .map(|s| format!("{} (id: {})", s.clean_title(), s.id))
         .collect();
 
-    let selected = inquire::Select::new("Search results:", display_names.clone())
-        .prompt()
-        .context("score selection cancelled")?;
+    // No .context() on inquire calls — InquireError must stay as the outermost
+    // error so is_user_cancel() can downcast it.
+    let selected = inquire::Select::new("Search results:", display_names.clone()).prompt()?;
 
     let score = choices
         .iter()
@@ -102,17 +135,13 @@ async fn run_search(client: &reqwest::Client, query: &str) -> Result<()> {
 
     let auth = auth::get_auth_headers(score.user.id, score.id, client).await?;
 
-    let out_dir_str = inquire::Text::new("Write directory:")
-        .with_default(".")
-        .prompt()
-        .context("directory prompt cancelled")?;
+    let out_dir_str = inquire::Text::new("Write directory:").with_default(".").prompt()?;
     let dir = PathBuf::from(&out_dir_str);
 
     let default_name = score.clean_title();
     let filename = inquire::Text::new("Name (no extension):")
         .with_default(&default_name)
-        .prompt()
-        .context("filename prompt cancelled")?;
+        .prompt()?;
 
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create directory '{out_dir_str}'"))?;
@@ -128,15 +157,10 @@ async fn download_score(
     filename: &str,
     dir: &Path,
 ) -> Result<()> {
-    eprintln!(
-        "Downloading '{}' from {}",
-        score.clean_title(),
-        score.url
-    );
+    log!("Downloading '{}' from {}", score.clean_title(), score.url);
 
-    let formats = inquire::MultiSelect::new("Select format(s):", vec!["pdf", "mp3"])
-        .prompt()
-        .context("format selection cancelled")?;
+    // No .context() — see is_user_cancel.
+    let formats = inquire::MultiSelect::new("Select format(s):", vec!["pdf", "mp3"]).prompt()?;
 
     if formats.contains(&"pdf") {
         let page_urls =
@@ -145,14 +169,14 @@ async fn download_score(
         let mut png_pages = Vec::with_capacity(total);
 
         for (i, svg_url) in page_urls.iter().enumerate() {
-            eprintln!("Fetching page {}/{total}", i + 1);
+            log!("Fetching page {}/{total}", i + 1);
             let svg_bytes = download::download_bytes(client, svg_url).await?;
             png_pages.push(pdf::svg_to_png(&svg_bytes)?);
         }
 
         let out_path = dir.join(format!("{filename}.pdf"));
         pdf::assemble_pdf(&png_pages, &score.clean_title(), &out_path)?;
-        eprintln!("Saved '{}'", out_path.display());
+        log!("Saved '{}'", out_path.display());
     }
 
     if formats.contains(&"mp3") {
@@ -160,8 +184,8 @@ async fn download_score(
         let mp3_bytes = download::download_bytes(client, &mp3_url).await?;
         let out_path = dir.join(format!("{filename}.mp3"));
         std::fs::write(&out_path, mp3_bytes)
-            .with_context(|| format!("failed to write mp3 to '{}'", out_path.display()))?;
-        eprintln!("Saved '{}'", out_path.display());
+            .with_context(|| format!("failed to write MP3 to '{}'", out_path.display()))?;
+        log!("Saved '{}'", out_path.display());
     }
 
     Ok(())

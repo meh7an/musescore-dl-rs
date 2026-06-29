@@ -5,6 +5,10 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(name = "musescore-dl", version)]
 pub struct Cli {
+    /// Suppress all progress output
+    #[arg(long, short = 'q', global = true)]
+    pub quiet: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
