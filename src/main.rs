@@ -1,4 +1,5 @@
 mod auth;
+mod download;
 mod scraper;
 mod types;
 
