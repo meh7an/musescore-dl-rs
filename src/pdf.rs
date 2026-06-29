@@ -1,6 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use printpdf::{Image, ImageTransform, Mm, PdfDocument};
-use std::io::{BufWriter, Cursor};
+use printpdf::{Op, PdfDocument, PdfPage, PdfSaveOptions, RawImage, XObjectTransform};
 use std::path::Path;
 use tiny_skia::Pixmap;
 use usvg::{Options, Tree};
@@ -20,11 +19,10 @@ fn svg_to_pixmap(svg_bytes: &[u8]) -> Result<Pixmap> {
 
     let svg_size = tree.size();
 
-    // Target pixel dimensions for A4 at 150 DPI.
     let target_w = (A4_WIDTH_MM / 25.4 * TARGET_DPI) as u32;
     let target_h = (A4_HEIGHT_MM / 25.4 * TARGET_DPI) as u32;
 
-    // Scale uniformly to fit within the target box.
+    // Scale uniformly to fit within A4 at TARGET_DPI.
     let scale = (target_w as f32 / svg_size.width())
         .min(target_h as f32 / svg_size.height());
 
@@ -58,37 +56,34 @@ pub fn assemble_pdf(pages: &[Vec<u8>], title: &str, output: &Path) -> Result<()>
         return Err(anyhow!("cannot assemble a PDF with zero pages"));
     }
 
-    let (doc, first_page_idx, first_layer_idx) =
-        PdfDocument::new(title, Mm(A4_WIDTH_MM as f64), Mm(A4_HEIGHT_MM as f64), "Layer 1");
+    let mut doc = PdfDocument::new(title);
+    let mut pdf_pages = Vec::with_capacity(pages.len());
 
-    for (i, png_bytes) in pages.iter().enumerate() {
-        let (page_idx, layer_idx) = if i == 0 {
-            (first_page_idx.clone(), first_layer_idx.clone())
-        } else {
-            doc.add_page(Mm(A4_WIDTH_MM as f64), Mm(A4_HEIGHT_MM as f64), "Layer 1")
-        };
+    for png_bytes in pages {
+        let raw_image = RawImage::decode_from_bytes(png_bytes)
+            .map_err(|e| anyhow!("failed to decode PNG page: {e}"))?;
 
-        let layer = doc.get_page(page_idx).get_layer(layer_idx);
+        let image_id = doc.add_image(raw_image);
 
-        let decoder = image::codecs::png::PngDecoder::new(Cursor::new(png_bytes))
-            .context("failed to decode PNG page")?;
+        let page_ops = vec![Op::UseXobject {
+            id: image_id,
+            transform: XObjectTransform::default(),
+        }];
 
-        let image = Image::try_from(decoder).context("failed to create PDF image from PNG")?;
-
-        image.add_to_layer(layer, ImageTransform {
-            translate_x: Some(Mm(0.0)),
-            translate_y: Some(Mm(0.0)),
-            scale_x: Some(A4_WIDTH_MM as f64 / image.image.width.0 as f64 * (TARGET_DPI as f64 / 25.4)),
-            scale_y: Some(A4_HEIGHT_MM as f64 / image.image.height.0 as f64 * (TARGET_DPI as f64 / 25.4)),
-            ..Default::default()
-        });
+        pdf_pages.push(PdfPage::new(
+            printpdf::Mm(A4_WIDTH_MM),
+            printpdf::Mm(A4_HEIGHT_MM),
+            page_ops,
+        ));
     }
 
-    let file = std::fs::File::create(output)
-        .with_context(|| format!("failed to create output file: {}", output.display()))?;
+    let mut warnings = Vec::new();
+    let pdf_bytes = doc
+        .with_pages(pdf_pages)
+        .save(&PdfSaveOptions::default(), &mut warnings);
 
-    doc.save(&mut BufWriter::new(file))
-        .context("failed to write PDF")?;
+    std::fs::write(output, pdf_bytes)
+        .with_context(|| format!("failed to write PDF to {}", output.display()))?;
 
     Ok(())
 }

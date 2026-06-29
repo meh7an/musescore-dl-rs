@@ -11,15 +11,20 @@ async fn get_page_url(
     page: u32,
     auth: &AuthHeaders,
 ) -> Result<Option<String>> {
-    let res = client
-        .get("https://musescore.com/api/jmuse")
-        .header("Authorization", &auth.sheet)
-        .query(&[
+    let url = reqwest::Url::parse_with_params(
+        "https://musescore.com/api/jmuse",
+        &[
             ("id", score_id.to_string()),
             ("index", page.to_string()),
             ("type", "img".to_owned()),
             ("v2", "1".to_owned()),
-        ])
+        ],
+    )
+    .context("failed to build jmuse page URL")?;
+
+    let res = client
+        .get(url)
+        .header("Authorization", &auth.sheet)
         .send()
         .await
         .context("failed to send jmuse page request")?;
@@ -46,15 +51,20 @@ pub async fn get_mp3_url(
     score_id: u64,
     auth: &AuthHeaders,
 ) -> Result<String> {
-    let res = client
-        .get("https://musescore.com/api/jmuse")
-        .header("Authorization", &auth.mp3)
-        .query(&[
+    let url = reqwest::Url::parse_with_params(
+        "https://musescore.com/api/jmuse",
+        &[
             ("id", score_id.to_string()),
             ("index", "0".to_owned()),
             ("type", "mp3".to_owned()),
             ("v2", "1".to_owned()),
-        ])
+        ],
+    )
+    .context("failed to build jmuse mp3 URL")?;
+
+    let res = client
+        .get(url)
+        .header("Authorization", &auth.mp3)
         .send()
         .await
         .context("failed to send jmuse mp3 request")?;
@@ -132,25 +142,29 @@ mod tests {
         assert_eq!(cloned.sheet, "sheetkey");
     }
 
-    /// Verifies that a well-formed jmuse JSON response is parsed correctly.
+    #[test]
+    fn jmuse_url_builds_correctly() {
+        let url = reqwest::Url::parse_with_params(
+            "https://musescore.com/api/jmuse",
+            &[("id", "123"), ("index", "0"), ("type", "img"), ("v2", "1")],
+        )
+        .unwrap();
+        assert!(url.as_str().contains("id=123"));
+        assert!(url.as_str().contains("type=img"));
+    }
+
     #[test]
     fn jmuse_response_url_parsed_from_json() {
         let body = serde_json::json!({
             "info": { "url": "https://cdn.musescore.com/page/1.svg" }
         });
-
         let url = body
             .pointer("/info/url")
             .and_then(|v| v.as_str())
             .map(|s| s.to_owned());
-
-        assert_eq!(
-            url,
-            Some("https://cdn.musescore.com/page/1.svg".to_owned())
-        );
+        assert_eq!(url, Some("https://cdn.musescore.com/page/1.svg".to_owned()));
     }
 
-    /// Verifies that a missing /info/url path produces None rather than panicking.
     #[test]
     fn jmuse_response_missing_url_returns_none() {
         let body = serde_json::json!({ "info": {} });
