@@ -1,0 +1,14 @@
+[package]
+name = "musescore-dl"
+version = "0.1.0"
+edition = "2021"
+description = "Download user-uploaded scores from MuseScore"
+license = "MIT"
+
+[[bin]]
+name = "musescore-dl"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
